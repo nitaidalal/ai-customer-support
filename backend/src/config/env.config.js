@@ -23,6 +23,25 @@ const envSchema = z.object({
     isHttpOrigin,
     'Must be an exact HTTP(S) origin with no path, credentials, or trailing slash',
   ).default('http://localhost:5173'),
+  ACCESS_TOKEN_SECRET: z.string().trim().min(32),
+  REFRESH_TOKEN_SECRET: z.string().trim().min(32),
+  ACCESS_TOKEN_TTL_MINUTES: z.coerce.number().int().min(1).max(30).default(15),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+  COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  CLOUDINARY_CLOUD_NAME: z.string().trim().min(1).optional(),
+  CLOUDINARY_API_KEY: z.string().trim().min(1).optional(),
+  CLOUDINARY_API_SECRET: z.string().trim().min(1).optional(),
+}).superRefine((values, context) => {
+  if (values.ACCESS_TOKEN_SECRET === values.REFRESH_TOKEN_SECRET) {
+    context.addIssue({ code: 'custom', path: ['REFRESH_TOKEN_SECRET'], message: 'Must differ from ACCESS_TOKEN_SECRET' });
+  }
+  if (values.COOKIE_SAME_SITE === 'none' && values.NODE_ENV !== 'production') {
+    context.addIssue({ code: 'custom', path: ['COOKIE_SAME_SITE'], message: 'none requires production HTTPS and Secure cookies' });
+  }
+  const cloudinaryValues = [values.CLOUDINARY_CLOUD_NAME, values.CLOUDINARY_API_KEY, values.CLOUDINARY_API_SECRET];
+  if (cloudinaryValues.some(Boolean) && !cloudinaryValues.every(Boolean)) {
+    context.addIssue({ code: 'custom', path: ['CLOUDINARY_CLOUD_NAME'], message: 'Configure all three Cloudinary variables together' });
+  }
 });
 
 const result = envSchema.safeParse(process.env);

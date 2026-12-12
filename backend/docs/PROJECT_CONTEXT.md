@@ -2,164 +2,142 @@
 
 ## Completed scope
 
-Phase 1 only: JavaScript ES modules, Express 5, Mongoose connectivity, dotenv/Zod
-environment validation, Helmet, single-origin CORS, Morgan, bounded JSON/form
-parsing, shared response/error utilities, centralized errors, a JSON 404 handler,
-and a database-aware health endpoint. MongoDB connects before HTTP listening.
-Startup failures exit with code 1. SIGINT/SIGTERM handlers close HTTP connections
-and disconnect Mongoose, with a 10-second shutdown deadline.
+Phases 1 and 2 only: Express 5/ES modules, MongoDB startup, validated environment,
+security/logging middleware, consistent JSON errors/responses, health route, owner
+authentication, and profile management. No later-phase, frontend, or test code.
+Services query Mongoose models directly; Express 5 needs no asyncHandler.
 
-No models, authentication, AI services, frontend, widget, or automated tests exist.
-Express 5 handles rejected async route promises; no asyncHandler is needed.
+## Phase 2 file changes
 
-## Files
+Paths are relative to `backend/`.
 
-All paths below are relative to `backend/`.
-
-| File | Responsibility |
+| Created | Responsibility |
 | --- | --- |
-| `package.json` | ES modules, Node requirement, dependencies, dev/start scripts |
-| `package-lock.json` | Reproducible resolved dependency versions; commit this file |
-| `.gitignore` | Excludes installed packages, private environment files, and logs |
-| `.env.example` | Documents phase-specific configuration without real credentials |
-| `src/app.js` | Configures middleware, mounts routes, and registers error handlers |
-| `src/server.js` | Connects before listening; handles startup, listen errors, and shutdown |
-| `src/config/db.config.js` | Opens Mongoose connection with a 10-second server-selection timeout |
-| `src/config/env.config.js` | Loads `.env`, validates configuration, exports parsed values |
-| `src/routes/index.js` | Defines `GET /api/v1/health` |
-| `src/middlewares/error.middleware.js` | JSON 404 and centralized error responses |
-| `src/utils/ApiError.js` | Error with HTTP status and optional error details |
-| `src/utils/ApiResponse.js` | Consistent success response envelope |
-| `docs/PROJECT_CONTEXT.md` | Implemented scope, setup, API contract, and verification record |
+| `src/models/user.model.js` | Unique normalized email, private password, avatar, timestamps, internal authVersion |
+| `src/models/authSession.model.js` | User, private refresh hash, version, expiration, TTL index |
+| `src/controllers/auth.controller.js` | Auth HTTP responses and refresh cookies |
+| `src/controllers/user.controller.js` | Profile/password/avatar HTTP responses |
+| `src/services/auth.service.js` | bcrypt login/registration, sessions, atomic rotation, replay protection, logout |
+| `src/services/user.service.js` | Name/password updates, consistent avatar updates and cleanup |
+| `src/services/cloudinary.service.js` | Image uploads and best-effort deletion |
+| `src/config/cloudinary.config.js` | Optional provider credentials and HTTPS URLs |
+| `src/routes/auth.routes.js` | Register/login/refresh/logout with CSRF and rate limits |
+| `src/routes/user.routes.js` | Authenticated profile routes and middleware |
+| `src/middlewares/auth.middleware.js` | Bearer/session/version verification and cookie CSRF checks |
+| `src/middlewares/validate.middleware.js` | Reusable strict Zod request validation |
+| `src/middlewares/upload.middleware.js` | Multer limits, MIME and signature validation |
+| `src/middlewares/rateLimit.middleware.js` | Per-IP in-memory authentication/resource limits |
+| `src/validators/auth.validator.js` | Registration/login schemas and normalization |
+| `src/validators/user.validator.js` | Name/password schemas |
+| `src/utils/token.utils.js` | JWT issuance/verification, refresh hashing, cookie options |
+| `docs/POSTMAN.md` | All requests, expected statuses, and token flow |
+
+Modified: `package.json`, `package-lock.json`, `.env.example`, `src/app.js`,
+`src/server.js`, `src/config/env.config.js`, `src/routes/index.js`,
+`src/middlewares/error.middleware.js`, and this document.
 
 ## Dependencies and environment
 
-Runtime: Express 5, Mongoose 9, dotenv, cors, helmet, morgan, Zod 4.
-Development: Nodemon, pinned to `3.1.11` because npm audit flagged the minimatch
-dependency in `3.1.14`. The installation audit after the pin reported zero
-vulnerabilities. Exact resolved versions are in `package-lock.json`.
-
-Node requirement: `>=22.18.0`; verified using Node `22.18.0` and npm `10.9.3`.
+Added bcrypt 6, jsonwebtoken 9, cookie-parser 1, Multer 2, Cloudinary 2,
+express-rate-limit 8, file-type 22. Installation audit: zero vulnerabilities.
+Existing Nodemon pin remains. Node >=22.18.0; verified with 22.18.0/npm 10.9.3.
 
 | Variable | Requirement/default |
 | --- | --- |
-| `NODE_ENV` | `development` (default) or `production` |
-| `PORT` | Integer 1-65535; default `5000` |
-| `MONGODB_URI` | Required nonempty `mongodb://` or `mongodb+srv://` connection string, without whitespace |
-| `CORS_ORIGIN` | One exact HTTP(S) origin; default `http://localhost:5173`; no wildcard, path, credentials, or trailing slash |
+| `MONGODB_URI` | Required MongoDB URI including database name |
+| `NODE_ENV` | development (default) or production |
+| `PORT` | 1-65535; default 5000 |
+| `CORS_ORIGIN` | One exact HTTP(S) origin; default http://localhost:5173; no trailing slash |
+| `ACCESS_TOKEN_SECRET` | Required random secret, at least 32 trimmed characters |
+| `REFRESH_TOKEN_SECRET` | Required independent secret, at least 32 trimmed characters; must differ |
+| `ACCESS_TOKEN_TTL_MINUTES` | 1-30; default 15 |
+| `REFRESH_TOKEN_TTL_DAYS` | 1-30; default 7, absolute lifetime including rotations |
+| `COOKIE_SAME_SITE` | lax default, strict, or none; none requires production/Secure cookies |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | Optional at startup; configure all three together for uploads |
 
-From the project root, in PowerShell:
+Create `.env` from `.env.example` only if absent; existing private `.env` was not
+overwritten. Generate each secret privately with Node crypto.randomBytes(48).
+The credential-bearing URI found in `.env.example` was replaced with placeholders;
+rotate that exposed Atlas password. Keep secrets in ignored `.env` files.
 
-```powershell
-cd backend
-Copy-Item .env.example .env
-```
+From `backend/`: `npm.cmd ci`, then `npm.cmd run dev`. Production: set
+NODE_ENV=production, use `npm.cmd ci --omit=dev` and `npm.cmd start`, with HTTPS.
+For cross-site HTTPS dashboard/API deployments use COOKIE_SAME_SITE=none.
+Dotenv reads `.env` from the working directory; process environment takes precedence.
+MongoDB and unique-email/TTL indexes initialize before HTTP starts.
 
-Edit `.env`: replace the Atlas URI placeholders with your cluster hostname,
-database user, password, and database name. URL-encode special characters in
-credentials. Configure Atlas network access to permit the backend's connection
-and ensure the database user has access to the selected database. Never commit
-`.env` or share the connection string.
+## Contracts and decisions
 
-```powershell
-npm.cmd ci
-npm.cmd run dev
-```
+See [POSTMAN.md](POSTMAN.md) for all nine endpoints, bodies, headers, and responses.
 
-For production, set `NODE_ENV=production` in the deployment environment (or local
-`.env`), install with `npm.cmd ci --omit=dev`, and run `npm.cmd start`.
-`start` uses plain Node; `dev` uses Nodemon. On shells without PowerShell's script
-execution restriction, `npm` can be used instead of `npm.cmd`.
-Run commands from `backend/` so dotenv finds `.env`. Existing process environment
-variables take precedence over `.env` values.
+- Public user fields: _id, name, email, avatar, createdAt, updatedAt. Password,
+  authVersion, and __v are omitted. Password hashing uses bcrypt cost 12; new
+  passwords require 8 characters and at most 72 UTF-8 bytes; passwords are not trimmed.
+- Access JWT is returned in JSON; refresh JWT is cookie-only. Secrets/audiences
+  differ; verification restricts HS256 and validates issuer, type, IDs, and expiry.
+  Protected requests also check an unexpired session and current credential version.
+- Refresh hashes use SHA-256. Atomic hash replacement permits each credential once;
+  replay deletes that session. Clients must serialize refreshes. Rotation does not
+  extend session expiration; queries enforce expiration independently of TTL cleanup.
+- Logout invalidates the current matching session. Password changes increment
+  authVersion and delete old sessions; even overlapping logins receive invalid old
+  credentials. All old access tokens become unusable; login is required again.
+- Cookies are HttpOnly, host-only, path /api/v1/auth, Secure in production, lax by
+  default. Local HTTP development disables Secure. All four auth endpoints require
+  exact Origin=CORS_ORIGIN and X-CSRF-Protection: 1; CORS supports credentials.
+  The required custom header and origin validation prevent browser CSRF.
+- Limits per IP/15 minutes: register+login 20, refresh+logout 120, password 10,
+  avatar mutations 10. In-memory only, reset on restart; deployment proxy trust
+  must be reviewed before relying on client IPs behind a proxy.
+- Avatar: one avatar multipart field, no text fields, JPEG/PNG/WebP with matching
+  signature/MIME, maximum 2 MB. Cloudinary decodes and stores a JPEG limited to
+  512x512 under a server-generated UUID. Replacement commits a conditional DB
+  update before deleting the previous image. Losing concurrent uploads are cleaned
+  up. Failed writes are re-read before deleting a possibly committed new image.
+- Avatar removal detaches the DB reference first. Cloudinary deletion is best-effort;
+  provider outages/ambiguous writes may leave orphan assets. Safe asset IDs are logged
+  for manual cleanup. No distributed transaction, background worker, or queue exists.
+- Auth/profile responses use no-store. Logs omit query strings, headers, cookies,
+  passwords, bodies, and raw provider/DB errors. JSON/form bodies retain the 16 KB limit.
 
-## API and manual requests
+## Actual manual checks — 2026-12-12
 
-In Postman, create a GET request to `http://localhost:5000/api/v1/health`, leave
-authorization set to **No Auth**, leave the body empty, and click **Send**. With
-MongoDB connected, expect HTTP `200` and:
+One-off curl commands and database inspection used synthetic accounts, ephemeral
+test secrets, temporary MongoDB 8.0 at 127.0.0.1:27028/phase2_manual, API port 5051.
+No test files/frameworks were created. No real Atlas credentials were used.
 
-```json
-{
-  "success": true,
-  "statusCode": 200,
-  "message": "Service is healthy",
-  "data": { "status": "ok", "database": "connected" }
-}
-```
-
-Equivalent curl request:
-
-```powershell
-curl.exe -i http://localhost:5000/api/v1/health
-```
-
-The health response uses `Cache-Control: no-store`. Once Mongoose detects a lost
-database connection, health returns `503` with `success: false`, `statusCode: 503`,
-`message: "Database connection unavailable"`, `data: null`, and `errors: []`.
-It checks Mongoose's connection state, not a fresh database ping.
-
-Additional manual requests (Postman can use the same methods, URLs, and bodies):
-
-```powershell
-# Expect 404 with "Route not found".
-curl.exe -i http://localhost:5000/api/v1/missing
-
-# Expect 400 with "Invalid JSON body" (Body > raw > JSON in Postman).
-curl.exe -i -X POST http://localhost:5000/api/v1/health -H 'Content-Type: application/json' --data-binary '{invalid}'
-
-# Expect 413 with "Request body too large".
-('{"text":"' + ('a' * 17000) + '"}') | curl.exe -i -X POST http://localhost:5000/api/v1/health -H 'Content-Type: application/json' --data-binary '@-'
-
-# Expect Access-Control-Allow-Origin: http://localhost:5173.
-curl.exe -i http://localhost:5000/api/v1/health -H 'Origin: http://localhost:5173'
-```
-
-All error responses contain `success: false`, `statusCode`, `message`, `data: null`,
-and `errors` (an empty array unless explicitly populated). Unknown server errors
-use `500` / `Internal server error`; no raw stack or request body is returned.
-
-## Actual verification (2026-12-12)
-
-Manual shell/curl checks used a temporary local MongoDB 8.0 instance bound to
-`127.0.0.1:27028`, a synthetic `phase1_manual` database, and API ports `5051`
-(production) and `5053` (development). Substitute these ports when reproducing
-that session; the documented default remains `5000`.
-
-| Check | Observed result |
+| Check | Actual result |
 | --- | --- |
-| `node --check` for every source file | All files exited 0 |
-| `npm.cmd start`, production | MongoDB connected, then server listened on 5051 |
-| `npm.cmd run dev`, development | Nodemon 3.1.11 started app; database connected, then listened on 5053 |
-| GET health, both scripts | 200; exact success body documented above |
-| GET unknown route | 404; `Route not found` JSON |
-| POST malformed JSON | 400; `Invalid JSON body` JSON |
-| POST JSON exceeding 16 KB | 413; `Request body too large` JSON |
-| Missing `MONGODB_URI` | Startup exited 1 with variable-specific validation error |
-| Invalid `PORT` and wildcard `CORS_ORIGIN` | Startup exited 1 and identified both invalid variables |
-| Allowed and unrelated Origin headers | Fixed configured allow-origin header; unrelated origin was not reflected |
-| Security headers | Helmet headers present; `X-Powered-By` absent |
-| Stop temporary MongoDB after successful startup | Health changed to 503 with documented JSON |
-| Start with unreachable MongoDB on port 27028 | Startup exited 1 with safe connection-failure message; API port 5052 was unavailable |
-| Dependency installation audit after Nodemon pin | Zero vulnerabilities reported |
-| Cleanup | Temporary MongoDB and both API processes stopped; API ports 5051-5053 unavailable |
+| Every source file, node --check | Exit 0 |
+| Startup/health | Connected before listening; GET health 200 |
+| Registration, normalized duplicates | 201 with lowercase/trimmed email; duplicate 409 |
+| Stored hashes/indexes | bcrypt and SHA-256 checks true; unique-email and TTL indexes present |
+| Public fields/cookies/JWT | Password/version omitted; no refresh in JSON; HttpOnly/Path/Lax correct; local Secure absent; access lifetime 900 seconds |
+| Login/current user/name update | 200; wrong password/missing Bearer 401; invalid/extra fields 400 |
+| Owner isolation/token tampering | Second owner received own profile; tampered token/refresh-as-access 401 |
+| CSRF and missing cookie | Missing/untrusted headers 403; missing refresh cookie 401 |
+| Rotation/replay | 200 with changed cookie; replay 401; rotated cookie/access then rejected; independent session survived |
+| Logout | 200, then its access/refresh rejected; no-cookie logout 200 |
+| Password change | Wrong current password 401; same new password 400; valid change 200 with cleared cookie |
+| Password revocation | Both old sessions rejected; old-password login 401, new-password login 200; other owner unaffected; old-version sessions absent |
+| DB expiration | Manually expired synthetic session rejected access and refresh before TTL cleanup |
+| Upload boundaries | Missing/wrong field 400; unsupported/spoofed/mismatched content 415; oversized file 413 |
+| Avatar without provider configuration | Valid PNG signature reached service, returned 503; empty-avatar removal 200 |
+| Rate limiting | Repeated logins reached JSON 429 with Retry-After |
+| Environment validation | Short/matching secrets, insecure SameSite=None, partial Cloudinary exited 1; valid dev/prod configs exited 0 |
 
-## Limits and unverified behavior
+## Limitations and unverified checks
 
-- Atlas connectivity was not run: no real Atlas URI or credentials were provided.
-- Postman UI was not run; equivalent curl requests were executed.
-- Cleanup of the temporary database directory was rejected. Its files remain at
-  `%TEMP%\ai-support-phase1-2e7240d994bc444994cea0a991398c4f`, outside the project;
-  the temporary database and API processes are stopped.
-- OS signal-based graceful shutdown and HTTP listen-error handling are implemented
-  but were not directly verified; verification processes were stopped by the shell.
-- CORS is browser access control, not authentication. A disallowed Origin still
-  receives an HTTP response but cannot read it in a compliant browser because the
-  configured allow-origin value does not match. curl/Postman do not enforce CORS.
-- JSON/form bodies are limited to 16 KB; URL-encoded forms allow 100 parameters.
-  Request logs omit query strings, headers, and bodies. Unexpected errors use a
-  generic message and status-only log to avoid exposing credentials or input.
-- URI validation checks the scheme/basic shape; Mongoose validates remaining URI
-  details and performs the actual connection. Initial startup requires MongoDB;
-  no HTTP endpoint is available if initial connection fails.
-- No later-phase features or deployment resources have been created.
+- Atlas and live Cloudinary were not run; Cloudinary credentials are absent.
+  Successful upload/replacement/remote deletion and provider/DB recovery paths
+  remain unverified against the provider. Postman UI was not run; curl equivalents were.
+- The extra production-cookie/concurrent-refresh command was rejected. Production
+  cookie headers, concurrent rotation, and signed expired-JWT HTTP calls remain
+  unverified. OS shutdown/listen-error paths were not directly verified.
+- The health handler was edited before Phase 2 and always reports database connected.
+  That user change was preserved; health is not currently a DB readiness check.
+- Temporary DB files are outside the project at
+  %TEMP%/ai-support-phase2-3cff459bc6b54e9fbe90b0861dc051ca. Earlier Phase 1 temp files
+  may also remain because cleanup was rejected. Temporary processes are stopped
+  separately after verification; no real database data was changed.
+- Only Phase 2 was implemented; no subsequent phase or frontend work started.
